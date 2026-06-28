@@ -1,10 +1,51 @@
 import src.utils
 import paramiko
 import os
+import re
+import shlex
 import getpass
 
 from paramiko.client import SSHClient, AutoAddPolicy
 from jinja2 import Environment, FileSystemLoader
+
+
+# Strict whitelists for values that end up in remote shell commands.
+# Anything outside these character sets is rejected before it can reach a
+# remote shell, so untrusted playbook values cannot inject extra commands.
+SAFE_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._@+-]*$')
+SAFE_SYSCTL_KEY_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
+SAFE_SYSCTL_VALUE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/ \t-]*$')
+
+
+def validate_param(value, pattern, what):
+    # Reject any value that does not match the expected charset. This is the
+    # first line of defence; shlex.quote below is the second.
+    text = str(value)
+    if not pattern.match(text):
+        raise ValueError("Invalid " + what + ": " + repr(value))
+    return text
+
+
+def run_sudo(ssh_client, argv, password, extra_stdin=None):
+    # Build the remote command from a list of tokens, quoting every one of
+    # them. The sudo password is written to the command's stdin (sudo -S reads
+    # it from there), never placed on the command line, so it cannot leak into
+    # the remote process list or shell history.
+    command = "sudo -S -p '' " + " ".join(shlex.quote(token) for token in argv)
+    ssh_stdin, ssh_stdout, ssh_stderr = ssh_client.exec_command(command)
+
+    if password:
+        ssh_stdin.write(password + "\n")
+    if extra_stdin is not None:
+        ssh_stdin.write(extra_stdin)
+    ssh_stdin.flush()
+    try:
+        ssh_stdin.channel.shutdown_write()
+    except Exception:
+        pass
+
+    exit_status = ssh_stdout.channel.recv_exit_status()
+    return exit_status, ssh_stdout, ssh_stderr
 
 
 # copy all files and folders of a specific local path to a remote path
@@ -75,12 +116,14 @@ def copy(ssh_client, ssh_address, params, index, dry_run):
 
 # template function using yaml configuration <todos.yaml>
 def template(ssh_client, ssh_address, params, index, dry_run):
-    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=192.168.1.22 op=apt name=nginx-common "
-                                                                "state=present")
     src_path = params["src"]
     dest_path = params["dest"]
     listen_port = params["vars"]["listen_port"]
     server_name = "localhost"
+
+    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=" + ssh_address +
+                                                  " op=template src=" + src_path +
+                                                  " dest=" + dest_path)
 
     if dry_run:
         return src.utils.Status.OK
@@ -108,21 +151,23 @@ def template(ssh_client, ssh_address, params, index, dry_run):
 
 # service function using yaml configuration <todos.yaml>
 def service(ssh_client, ssh_address, params, index, password, debug, dry_run):
-    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=192.168.1.22 op=apt name=nginx-common "
-                                                                "state=present")
+    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=" + ssh_address +
+                                                  " op=service name=" + str(params["name"]) +
+                                                  " state=" + str(params["state"]))
 
     if dry_run:
         return src.utils.Status.OK
 
-    name = params["name"]
+    name = validate_param(params["name"], SAFE_NAME_RE, "service name")
     state = check_state(params["state"])
 
     if state is False:
         return src.utils.Status.KO
 
-    ssh_stdin, ssh_stdout, ssh_stderr = ssh_client.exec_command("echo '" + password + "' | sudo -S systemctl " + state + " " + name)
+    exit_status, ssh_stdout, ssh_stderr = run_sudo(
+        ssh_client, ["systemctl", state, name], password)
 
-    if ssh_stdout.channel.recv_exit_status() != 0:
+    if exit_status != 0:
         if debug:
             print(ssh_stderr.read().decode())
         return src.utils.Status.KO
@@ -146,27 +191,35 @@ def check_state(state):
 
 
 # sysctl function using yaml configuration <todos.yaml>
-def sysctl(ssh_client, ssh_address, params, index, debug, dry_run):
-    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=192.168.1.22 op=apt name=nginx-common "
-                                                                "state=present")
+def sysctl(ssh_client, ssh_address, params, index, password, debug, dry_run):
+    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=" + ssh_address +
+                                                  " op=sysctl attribute=" + str(params["attribute"]) +
+                                                  " value=" + str(params["value"]) +
+                                                  " permanent=" + str(params["permanent"]))
 
     if dry_run:
         return src.utils.Status.OK
 
-    attribute = params["attribute"]
-    value = params["value"]
+    attribute = validate_param(params["attribute"], SAFE_SYSCTL_KEY_RE, "sysctl key")
+    value = validate_param(params["value"], SAFE_SYSCTL_VALUE_RE, "sysctl value")
     permanent = params["permanent"]
 
     if permanent is False:
-        ssh_stdin, ssh_stdout, ssh_stderr = ssh_client.exec_command("echo user | sudo -S sysctl -w " + attribute + "=" + str(value))
+        exit_status, ssh_stdout, ssh_stderr = run_sudo(
+            ssh_client, ["sysctl", "-w", attribute + "=" + value], password)
 
-        if ssh_stdout.channel.recv_exit_status() != 0:
+        if exit_status != 0:
             if debug:
                 print(ssh_stderr.read().decode())
             return src.utils.Status.KO
     elif permanent is True:
-        ssh_stdin, ssh_stdout, ssh_stderr = ssh_client.exec_command("echo user | sudo -S echo \"\'" + attribute + "=" + str(value) + "\' >> /etc/sysctl.conf\"")
-        if ssh_stdout.channel.recv_exit_status() != 0:
+        # Append "key=value" to /etc/sysctl.conf. The line is fed to `tee`
+        # through stdin, so it is treated as data and never re-interpreted by
+        # a shell.
+        line = attribute + "=" + value + "\n"
+        exit_status, ssh_stdout, ssh_stderr = run_sudo(
+            ssh_client, ["tee", "-a", "/etc/sysctl.conf"], password, extra_stdin=line)
+        if exit_status != 0:
             if debug:
                 print(ssh_stderr.read().decode())
             return src.utils.Status.KO
@@ -178,7 +231,7 @@ def sysctl(ssh_client, ssh_address, params, index, debug, dry_run):
 
 # apt function using yaml configuration <todos.yaml>
 def apt(ssh_client, ssh_address, params, index, password, debug, dry_run):
-    name = params["name"]
+    name = validate_param(params["name"], SAFE_NAME_RE, "package name")
     state = params["state"]
 
     src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=" + ssh_address + " op=apt name=" + name +
@@ -197,25 +250,25 @@ def apt(ssh_client, ssh_address, params, index, password, debug, dry_run):
 
 
 def apt_install(ssh_client, package, password, debug):
-    ssh_stdin, ssh_stdout, ssh_stderr = ssh_client.exec_command("dpkg -l " + package)
+    ssh_stdin, ssh_stdout, ssh_stderr = ssh_client.exec_command("dpkg -l " + shlex.quote(package))
 
     if ssh_stdout.channel.recv_exit_status() == 0:
         return src.utils.Status.CHANGED
 
-    ssh_stdin, ssh_stdout, ssh_stderr = ssh_client.exec_command(
-        "echo " + password + " | sudo -S apt-get install " + package + " -y")
+    exit_status, ssh_stdout, ssh_stderr = run_sudo(
+        ssh_client, ["apt-get", "install", package, "-y"], password)
 
-    if ssh_stdout.channel.recv_exit_status() != 0:
+    if exit_status != 0:
         if debug:
             print("error: ", ssh_stderr.read().decode())
         return src.utils.Status.KO
 
 
 def apt_remove(ssh_client, package, password, debug):
-    ssh_stdin, ssh_stdout, ssh_stderr = ssh_client.exec_command(
-        "echo " + password + " | sudo -S apt-get remove " + package + " -y")
+    exit_status, ssh_stdout, ssh_stderr = run_sudo(
+        ssh_client, ["apt-get", "remove", package, "-y"], password)
 
-    if ssh_stdout.channel.recv_exit_status() != 0:
+    if exit_status != 0:
         if debug:
             print("error: ", ssh_stderr.read().decode())
         return src.utils.Status.KO
@@ -264,7 +317,7 @@ def module_processing(ssh_client, ssh_address, todos_yaml, index, password, debu
         elif "service" in module["module"]:
             modules_status.append(service(ssh_client, ssh_address, module["params"], index, password, debug, dry_run))
         elif "sysctl" in module["module"]:
-            modules_status.append(sysctl(ssh_client, ssh_address, module["params"], index, debug, dry_run))
+            modules_status.append(sysctl(ssh_client, ssh_address, module["params"], index, password, debug, dry_run))
         elif "apt" in module["module"]:
             modules_status.append(apt(ssh_client, ssh_address, module["params"], index, password, debug, dry_run))
         elif "command" in module["module"]:
@@ -275,23 +328,23 @@ def module_processing(ssh_client, ssh_address, todos_yaml, index, password, debu
 
 # processing ssh connections using yaml configuration <todos.yaml>
 def ssh(ssh_client, ssh_address, inventory_yaml, host, ssh_port=22):
-    if "ssh_user" and "ssh_password" in inventory_yaml["hosts"][host]:
-        ssh_user = inventory_yaml["hosts"][host]["ssh_user"]
-        ssh_password = inventory_yaml["hosts"][host]["ssh_password"]
+    host_config = inventory_yaml["hosts"][host]
+    ssh_user = host_config.get("ssh_user")
+    ssh_password = host_config.get("ssh_password")
+    ssh_key_file = host_config.get("ssh_key_file")
 
-        ssh_client.set_missing_host_key_policy(AutoAddPolicy())
-        ssh_client.connect(ssh_address, username=ssh_user, password=ssh_password, port=ssh_port)
-    elif "ssh_key_file" in inventory_yaml["hosts"][host]:
-        ssh_user = inventory_yaml["hosts"][host]["ssh_user"]
-        ssh_password = inventory_yaml["hosts"][host]["ssh_password"]
-        ssh_key_file = inventory_yaml["hosts"][host]["ssh_key_file"]
+    ssh_client.set_missing_host_key_policy(AutoAddPolicy())
 
+    # Prefer key-based auth when a key file is provided; fall back to a
+    # password if one is supplied; otherwise connect as the current local user
+    # and let the SSH agent / default keys handle authentication.
+    if ssh_key_file:
         ssh_client.connect(ssh_address, username=ssh_user, password=ssh_password,
-                           key_filename=ssh_key_file)
+                           key_filename=ssh_key_file, port=ssh_port)
+    elif ssh_password:
+        ssh_client.connect(ssh_address, username=ssh_user, password=ssh_password, port=ssh_port)
     else:
-        user = os.getlogin()
-
-        ssh_client.set_missing_host_key_policy(AutoAddPolicy())
+        user = ssh_user if ssh_user else os.getlogin()
         ssh_client.connect(ssh_address, username=user, port=ssh_port)
     return ssh_client
 
@@ -314,13 +367,11 @@ def core(inventory_yaml, todos_yaml, debug, dry_run):
     for host in inventory_yaml["hosts"]:
         ssh_client = SSHClient()
 
-        ssh_address = inventory_yaml["hosts"][host]["ssh_address"]
-        ssh_port = inventory_yaml["hosts"][host]["ssh_port"]
+        host_config = inventory_yaml["hosts"][host]
+        ssh_address = host_config["ssh_address"]
+        ssh_port = host_config.get("ssh_port", 22)
 
-        ssh_password = None
-
-        if inventory_yaml["hosts"][host]["ssh_password"]:
-            ssh_password = inventory_yaml["hosts"][host]["ssh_password"]
+        ssh_password = host_config.get("ssh_password")
 
         ssh_client = ssh(ssh_client, ssh_address, inventory_yaml, host, ssh_port=ssh_port)
 

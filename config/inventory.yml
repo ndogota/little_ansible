@@ -1,16 +1,22 @@
+# Example inventory. Do NOT commit real credentials.
+#
+# Preferred: SSH key-based authentication (ssh_key_file). If you must use a
+# password, supply it at runtime (e.g. from an environment variable or a
+# secrets manager) instead of writing it here. See the README "Security"
+# section.
 hosts:
     vm1:
-        ssh_address: 192.168.64.25
+        ssh_address: 192.0.2.11
         ssh_port: 22
-        ssh_user: user
-        ssh_password: user
+        ssh_user: deploy
+        ssh_key_file: ~/.ssh/id_ed25519
     vm2:
-        ssh_address: 192.168.64.26
+        ssh_address: 192.0.2.12
         ssh_port: 22
-        ssh_user: user
-        ssh_password: user
+        ssh_user: deploy
+        ssh_key_file: ~/.ssh/id_ed25519
     vm3:
-        ssh_address: 192.168.64.27
+        ssh_address: 192.0.2.13
         ssh_port: 22
-        ssh_user: user
-        ssh_password: user
+        ssh_user: deploy
+        ssh_key_file: ~/.ssh/id_ed25519
