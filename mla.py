@@ -23,6 +23,10 @@ def main(arguments):
     inventory_yaml = src.inventory.inventory(args.inventory)
     todos_yaml = src.todos.todos(args.file)
 
+    # bail out before connecting to anything if either file is missing or invalid
+    if inventory_yaml is None or todos_yaml is None:
+        return 1
+
     if args.debug:
         debug = True
 
