@@ -34,7 +34,15 @@ def main(arguments):
     if args.dry_run:
         dryrun = True
 
-    src.core.core(inventory_yaml, todos_yaml, debug, dryrun)
+    # A rejected (unsafe) module parameter raises ValueError; report it
+    # cleanly and exit non-zero instead of dumping a traceback.
+    try:
+        src.core.core(inventory_yaml, todos_yaml, debug, dryrun)
+    except ValueError as error:
+        print("Error - " + str(error))
+        return 1
+
+    return 0
 
 
 if __name__ == '__main__':

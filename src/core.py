@@ -116,12 +116,14 @@ def copy(ssh_client, ssh_address, params, index, dry_run):
 
 # template function using yaml configuration <todos.yaml>
 def template(ssh_client, ssh_address, params, index, dry_run):
-    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=192.168.1.22 op=apt name=nginx-common "
-                                                                "state=present")
     src_path = params["src"]
     dest_path = params["dest"]
     listen_port = params["vars"]["listen_port"]
     server_name = "localhost"
+
+    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=" + ssh_address +
+                                                  " op=template src=" + src_path +
+                                                  " dest=" + dest_path)
 
     if dry_run:
         return src.utils.Status.OK
@@ -149,8 +151,9 @@ def template(ssh_client, ssh_address, params, index, dry_run):
 
 # service function using yaml configuration <todos.yaml>
 def service(ssh_client, ssh_address, params, index, password, debug, dry_run):
-    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=192.168.1.22 op=apt name=nginx-common "
-                                                                "state=present")
+    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=" + ssh_address +
+                                                  " op=service name=" + str(params["name"]) +
+                                                  " state=" + str(params["state"]))
 
     if dry_run:
         return src.utils.Status.OK
@@ -189,8 +192,10 @@ def check_state(state):
 
 # sysctl function using yaml configuration <todos.yaml>
 def sysctl(ssh_client, ssh_address, params, index, password, debug, dry_run):
-    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=192.168.1.22 op=apt name=nginx-common "
-                                                                "state=present")
+    src.utils.log(src.utils.LogType.TASK, op_data="[" + index + "] host=" + ssh_address +
+                                                  " op=sysctl attribute=" + str(params["attribute"]) +
+                                                  " value=" + str(params["value"]) +
+                                                  " permanent=" + str(params["permanent"]))
 
     if dry_run:
         return src.utils.Status.OK

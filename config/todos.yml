@@ -2,12 +2,20 @@
   params:
     name: tree
     state: present
-- module: command
+- module: sysctl
   params:
-    command: |
-      rm -rf /var/www/public/
+    attribute: vm.swappiness
+    value: 10
+    permanent: true
 - module: copy
   params:
     src: ./public
     dest: /var/www/public
     backup: false
+- module: template
+  params:
+    src: default.conf.j2
+    dest: /var/www/
+    vars:
+      listen_port: 8080
+      server_name: example.test

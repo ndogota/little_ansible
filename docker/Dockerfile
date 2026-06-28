@@ -1,35 +1,34 @@
-FROM debian:10-slim
-RUN apt update && apt install openssh-server sudo -y
-# Create a user “sshuser” and group “sshgroup”
+# Disposable SSH target for exercising the modules locally.
+# Not meant for production use.
+FROM debian:12-slim
+
+RUN apt-get update && apt-get install -y openssh-server sudo
+
+# Create a "debian" user in an "sshgroup" group.
 RUN groupadd sshgroup && useradd -ms /bin/bash -g sshgroup debian
 RUN adduser debian sudo
 
 RUN echo 'debian:password' | chpasswd
 RUN echo 'root:root' | chpasswd
 
-RUN echo "debian ALL=(ALL:ALL) NOPASSWD: ALL"  | sudo tee /etc/sudoers.d/debian
+# Passwordless sudo so the modules can run privileged commands in the container.
+RUN echo "debian ALL=(ALL:ALL) NOPASSWD: ALL" | tee /etc/sudoers.d/debian
 
-# Create sshuser directory in home
 RUN mkdir -p /home/debian/.ssh
 
+# Allow password authentication and key-based authentication.
 RUN echo "PasswordAuthentication yes" >> /etc/ssh/sshd_config
 
-# Copy the ssh public key in the authorized_keys file. The idkey.pub below is a public key file you get from ssh-keygen. They are under ~/.ssh directory by default.
-#COPY id_ed25519.pub /home/debian/.ssh/authorized_keys
+# To use key-based auth instead, drop a public key here and mount/copy it in:
+# COPY id_ed25519.pub /home/debian/.ssh/authorized_keys
+# RUN chown debian:sshgroup /home/debian/.ssh/authorized_keys && chmod 600 /home/debian/.ssh/authorized_keys
 
-# change ownership of the key file.
-#RUN chown debian:sshgroup /home/debian/.ssh/authorized_keys && chmod 600 /home/debian/.ssh/authorized_keys
+# Target directories used by the copy/template examples.
+RUN mkdir -p /var/www/public && chmod -R a+rwx /var/www
 
-RUN mkdir /var/www/
-RUN mkdir /var/www/public
+# sshd needs this directory to exist at runtime.
+RUN mkdir -p /run/sshd
 
-# ask corrector the good way how we doing it
-RUN chmod a+rwx /var/www/
-RUN chmod a+rwx /var/www/public
-
-# Start SSH service
-RUN service ssh start
-
-# Expose docker port 22
+# Expose container port 22.
 EXPOSE 22
-CMD ["/usr/sbin/sshd","-D"]
+CMD ["/usr/sbin/sshd", "-D"]
