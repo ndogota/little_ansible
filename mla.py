@@ -15,7 +15,8 @@ def main(arguments):
     parser.add_argument('-f', '--file', type=str, required=True)
     parser.add_argument('-i', '--inventory', type=str, required=True)
     parser.add_argument('--debug', action='store_true', help='Activate debug mode')
-    parser.add_argument('--dry-run', action='store_true', help='Activate debug mode')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='Show the tasks that would run without executing them')
 
     args = parser.parse_args(arguments)
 
@@ -31,7 +32,7 @@ def main(arguments):
         debug = True
 
     if args.dry_run:
-        debug = True
+        dryrun = True
 
     src.core.core(inventory_yaml, todos_yaml, debug, dryrun)
 
